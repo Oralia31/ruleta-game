@@ -1,13 +1,30 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import confetti from "canvas-confetti";
-import { Gift, History, RotateCw, Sparkles } from "lucide-react";
+import {
+  Gift,
+  History,
+  Plus,
+  RotateCcw,
+  RotateCw,
+  SlidersHorizontal,
+  Sparkles,
+  Trash2,
+} from "lucide-react";
 import { ROULETTE_SEGMENTS, type RouletteSegment } from "@/data/segments";
 import {
   computeSpinTarget,
   getSegmentIndexAtRotation,
 } from "@/lib/roulette-math";
+import { createCustomSegment } from "@/lib/segment-helpers";
 import { ResultModal } from "./ResultModal";
 import { SegmentIcon } from "./SegmentIcon";
 
@@ -97,12 +114,83 @@ function triggerCelebrationConfetti(accentColor: string) {
   }, 180);
 }
 
+const STORAGE_KEY = "ruleta-intercambio-segments-v1";
+const STORAGE_EVENT = "ruleta-segments-change";
+const MIN_SEGMENTS = 2;
+
+function getSegmentFontSize(count: number): string {
+  if (count <= 8) return "14.5";
+  if (count <= 11) return "12.5";
+  return "10.5";
+}
+
+function subscribeToSegments(callback: () => void): () => void {
+  if (typeof window === "undefined") return () => {};
+  const handleStorage = (e: StorageEvent) => {
+    if (e.key === null || e.key === STORAGE_KEY) callback();
+  };
+  window.addEventListener("storage", handleStorage);
+  window.addEventListener(STORAGE_EVENT, callback);
+  return () => {
+    window.removeEventListener("storage", handleStorage);
+    window.removeEventListener(STORAGE_EVENT, callback);
+  };
+}
+
+function getSegmentsSnapshot(): string | null {
+  try {
+    return window.localStorage.getItem(STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function getSegmentsServerSnapshot(): string | null {
+  return null;
+}
+
+function writeSegmentsStorage(next: RouletteSegment[] | null) {
+  try {
+    if (next === null) {
+      window.localStorage.removeItem(STORAGE_KEY);
+    } else {
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+    }
+    window.dispatchEvent(new Event(STORAGE_EVENT));
+  } catch {
+    // Ignorar errores de cuota o modo privado
+  }
+}
+
 export function GiftRoulette() {
-  const segments = ROULETTE_SEGMENTS;
+  const storedRaw = useSyncExternalStore(
+    subscribeToSegments,
+    getSegmentsSnapshot,
+    getSegmentsServerSnapshot
+  );
+
+  const segments = useMemo<RouletteSegment[]>(() => {
+    if (!storedRaw) return [...ROULETTE_SEGMENTS];
+    try {
+      const parsed = JSON.parse(storedRaw) as RouletteSegment[];
+      if (Array.isArray(parsed) && parsed.length >= MIN_SEGMENTS) {
+        return parsed;
+      }
+    } catch {
+      // Ignorar JSON inválido
+    }
+    return [...ROULETTE_SEGMENTS];
+  }, [storedRaw]);
+
+  const [isEditorOpen, setIsEditorOpen] = useState<boolean>(false);
+  const [newOptionText, setNewOptionText] = useState<string>("");
+
   const segmentAngle = 360 / segments.length;
 
   // Inicia centrando ligeramente el primer segmento para que la ruleta luzca equilibrada al cargar
-  const [rotation, setRotation] = useState<number>(-segmentAngle / 2);
+  const [rotation, setRotation] = useState<number>(
+    -360 / ROULETTE_SEGMENTS.length / 2
+  );
   const [isSpinning, setIsSpinning] = useState<boolean>(false);
   const [spinDurationMs, setSpinDurationMs] = useState<number>(SPIN_DURATION_MS);
   const [resultSegment, setResultSegment] = useState<RouletteSegment | null>(
@@ -111,7 +199,7 @@ export function GiftRoulette() {
   const [history, setHistory] = useState<RouletteSegment[]>([]);
 
   const wheelRef = useRef<HTMLDivElement>(null);
-  const activeRotationRef = useRef<number>(-segmentAngle / 2);
+  const activeRotationRef = useRef<number>(-360 / ROULETTE_SEGMENTS.length / 2);
   const spinLockRef = useRef<boolean>(false);
   const fallbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -181,6 +269,31 @@ export function GiftRoulette() {
     if (e.target !== wheelRef.current || e.propertyName !== "transform") return;
     finalizeSpin();
   };
+
+  const handleAddOption = (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    if (isSpinning) return;
+    const trimmed = newOptionText.trim();
+    if (!trimmed) return;
+
+    const custom = createCustomSegment(trimmed, segments.length);
+    writeSegmentsStorage([...segments, custom]);
+    setNewOptionText("");
+  };
+
+  const handleRemoveOption = (id: string) => {
+    if (isSpinning || segments.length <= MIN_SEGMENTS) return;
+    writeSegmentsStorage(segments.filter((item) => item.id !== id));
+  };
+
+  const handleResetOptions = () => {
+    if (isSpinning) return;
+    writeSegmentsStorage(null);
+  };
+
+  const isDefaultList =
+    segments.length === ROULETTE_SEGMENTS.length &&
+    segments.every((seg, idx) => seg.id === ROULETTE_SEGMENTS[idx].id);
 
   return (
     <section
@@ -371,7 +484,7 @@ export function GiftRoulette() {
                       textAnchor="middle"
                       fill={segment.textColor}
                       fontWeight="800"
-                      fontSize="14.5"
+                      fontSize={getSegmentFontSize(segments.length)}
                       letterSpacing="-0.01em"
                       style={{
                         paintOrder: "stroke",
@@ -499,6 +612,114 @@ export function GiftRoulette() {
           </div>
         )}
       </div>
+
+      {/* Controles para personalizar opciones */}
+      <div className="flex w-full max-w-xl flex-col items-center gap-3 px-2">
+        <div className="flex flex-wrap items-center justify-center gap-2">
+          <button
+            type="button"
+            onClick={() => setIsEditorOpen((prev) => !prev)}
+            aria-expanded={isEditorOpen}
+            className="inline-flex touch-manipulation items-center gap-2 rounded-full border border-white/15 bg-white/10 px-4 py-2 text-xs font-semibold text-white shadow-sm backdrop-blur-sm transition-colors hover:bg-white/20 sm:text-sm"
+          >
+            <SlidersHorizontal
+              className="h-3.5 w-3.5 text-amber-300"
+              aria-hidden="true"
+            />
+            {isEditorOpen
+              ? "Ocultar opciones"
+              : `Agregar o editar opciones (${segments.length})`}
+          </button>
+        </div>
+
+        {isEditorOpen && (
+          <div className="w-full rounded-2xl border border-amber-300/25 bg-[#1b1036]/90 p-4 shadow-xl backdrop-blur-md sm:p-5">
+            <form
+              onSubmit={handleAddOption}
+              className="flex flex-col gap-2 sm:flex-row"
+            >
+              <label htmlFor="new-option-input" className="sr-only">
+                Nueva opción para la ruleta
+              </label>
+              <input
+                id="new-option-input"
+                type="text"
+                value={newOptionText}
+                onChange={(e) => setNewOptionText(e.target.value)}
+                disabled={isSpinning}
+                maxLength={60}
+                placeholder="Ej. Roba un regalo o abre uno..."
+                className="min-w-0 flex-1 rounded-xl border border-white/15 bg-white/10 px-3.5 py-2.5 text-sm text-white placeholder:text-indigo-200/50 focus:border-amber-300 focus:outline-none disabled:opacity-50"
+              />
+              <button
+                type="submit"
+                disabled={isSpinning || !newOptionText.trim()}
+                className="inline-flex touch-manipulation items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-amber-400 to-orange-500 px-4 py-2.5 text-sm font-bold text-slate-950 shadow-md transition-transform hover:scale-[1.02] active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <Plus className="h-4 w-4" aria-hidden="true" />
+                Agregar
+              </button>
+            </form>
+
+            <ul className="mt-4 flex max-h-56 flex-col gap-2 overflow-y-auto pr-1">
+              {segments.map((seg, index) => (
+                <li
+                  key={seg.id}
+                  className="flex items-center justify-between gap-2 rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-xs sm:text-sm"
+                >
+                  <div className="flex min-w-0 items-center gap-2.5">
+                    <span
+                      className="h-3.5 w-3.5 shrink-0 rounded-full border border-white/40"
+                      style={{ backgroundColor: seg.color }}
+                      aria-hidden="true"
+                    />
+                    <span className="truncate font-medium text-white">
+                      {index + 1}. {seg.label}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleRemoveOption(seg.id)}
+                    disabled={isSpinning || segments.length <= MIN_SEGMENTS}
+                    aria-label={`Eliminar opción ${seg.label}`}
+                    title={
+                      segments.length <= MIN_SEGMENTS
+                        ? "Debe haber al menos 2 opciones"
+                        : "Eliminar opción"
+                    }
+                    className="inline-flex h-8 w-8 shrink-0 touch-manipulation items-center justify-center rounded-lg text-rose-200/80 transition-colors hover:bg-rose-500/20 hover:text-rose-200 disabled:cursor-not-allowed disabled:opacity-35"
+                  >
+                    <Trash2 className="h-4 w-4" aria-hidden="true" />
+                  </button>
+                </li>
+              ))}
+            </ul>
+
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-white/10 pt-3 text-xs text-indigo-200/70">
+              <span>
+                {segments.length} opciones ·{" "}
+                {(100 / segments.length).toFixed(1)}% cada una
+              </span>
+              {!isDefaultList && (
+                <button
+                  type="button"
+                  onClick={handleResetOptions}
+                  disabled={isSpinning}
+                  className="inline-flex touch-manipulation items-center gap-1.5 rounded-lg border border-white/15 bg-white/10 px-2.5 py-1.5 font-semibold text-amber-200 transition-colors hover:bg-white/20 disabled:opacity-50"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                  Restaurar 7 originales
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+
+      <p className="text-center text-xs text-indigo-200/55">
+        {segments.length} segmentos con la misma probabilidad (1/{segments.length}{" "}
+        cada uno)
+      </p>
 
       <ResultModal
         segment={resultSegment}

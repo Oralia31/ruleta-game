@@ -34,11 +34,6 @@ export default function Home() {
       <main className="relative z-10 my-4 flex w-full flex-1 items-center justify-center">
         <GiftRoulette />
       </main>
-
-      {/* Pie discreto */}
-      <footer className="relative z-10 text-center text-xs text-indigo-200/50">
-        7 segmentos con la misma probabilidad (1/7 cada uno)
-      </footer>
     </div>
   );
 }
